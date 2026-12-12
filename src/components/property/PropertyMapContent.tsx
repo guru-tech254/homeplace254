@@ -13,6 +13,7 @@ import {
   useMap,
 } from "react-leaflet";
 
+type Props = {
   lat: number;
   lng: number;
   locationLabel: string;
