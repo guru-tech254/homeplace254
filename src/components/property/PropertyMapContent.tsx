@@ -1,8 +1,5 @@
-
 "use client";
 
-import "leaflet/dist/leaflet.css";
-import { useEffect, useState } from "react";
 import { useEffect, useState } from "react";
 import * as L from "leaflet";
 import type { FeatureCollection } from "geojson";
@@ -16,7 +13,6 @@ import {
   useMap,
 } from "react-leaflet";
 
-type Props = {
   lat: number;
   lng: number;
   locationLabel: string;
