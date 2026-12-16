@@ -15,6 +15,10 @@ import {
 import { createClient } from "@/lib/supabase/server";
 import EditPropertyForm from "./EditPropertyForm";
 
+type PageProps = {
+  params: Promise<{ id: string }>;
+};
+
 type County = {
   id: number;
   name: string;
@@ -62,19 +66,22 @@ function EditPropertyLoading() {
   );
 }
 
-async function EditPropertyContent({
-  propertyId,
-}: {
-  propertyId: string;
-}) {
+async function EditPropertyContent({ params }: PageProps) {
   await connection();
 
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(propertyId)) {
+  const { id: propertyId } = await params;
+
+  if (
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      propertyId
+    )
+  ) {
     notFound();
   }
 
   const supabase = await createClient();
 
+  // AUTHENTICATION
   const {
     data: { user },
     error: authError,
@@ -84,6 +91,7 @@ async function EditPropertyContent({
     redirect("/login");
   }
 
+  // VERIFIED LANDLORD CHECK
   const { data: landlordRole, error: roleError } = await supabase
     .from("user_roles")
     .select("id")
@@ -96,6 +104,7 @@ async function EditPropertyContent({
     redirect("/dashboard");
   }
 
+  // PROPERTY OWNERSHIP CHECK
   const { data: property, error: propertyError } = await supabase
     .from("properties")
     .select(
@@ -130,6 +139,7 @@ async function EditPropertyContent({
     notFound();
   }
 
+  // COUNTY INFORMATION
   const { data: counties, error: countiesError } = await supabase
     .from("counties")
     .select("id, name")
@@ -261,16 +271,10 @@ async function EditPropertyContent({
   );
 }
 
-export default async function EditPropertyPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
-
+export default function EditPropertyPage({ params }: PageProps) {
   return (
     <Suspense fallback={<EditPropertyLoading />}>
-      <EditPropertyContent propertyId={id} />
+      <EditPropertyContent params={params} />
     </Suspense>
   );
 }
