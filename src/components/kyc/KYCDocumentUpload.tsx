@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 type KYCDocumentUploadProps = {
@@ -29,13 +29,55 @@ export default function KYCDocumentUpload({
   userId,
   requirements,
 }: KYCDocumentUploadProps) {
+  const [supabase] = useState(() => createClient());
+
   const [uploading, setUploading] = useState<string | null>(null);
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [uploadedDocuments, setUploadedDocuments] = useState<
     UploadedDocument[]
   >([]);
 
-  const supabase = createClient();
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCurrentDocuments() {
+      const { data, error } = await supabase
+        .from("kyc_documents")
+        .select("document_type, original_filename")
+        .eq("kyc_submission_id", submissionId)
+        .eq("is_current", true);
+
+      if (error) {
+        console.error("Could not load current KYC documents:", error.message);
+        return;
+      }
+
+      if (cancelled || !data) return;
+
+      const currentDocuments: UploadedDocument[] = data.flatMap((document) => {
+        const requirement = requirements.find(
+          (item) => item.document_type === document.document_type
+        );
+
+        if (!requirement) return [];
+
+        return [
+          {
+            requirementId: requirement.id,
+            fileName: document.original_filename,
+          },
+        ];
+      });
+
+      setUploadedDocuments(currentDocuments);
+    }
+
+    void loadCurrentDocuments();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [submissionId, requirements, supabase]);
 
   async function handleUpload(
     requirement: KYCDocumentUploadProps["requirements"][number],
@@ -66,6 +108,8 @@ export default function KYCDocumentUpload({
 
     setUploading(requirement.id);
 
+    let uploadedStoragePath: string | null = null;
+
     try {
       const {
         data: { user },
@@ -78,13 +122,12 @@ export default function KYCDocumentUpload({
         );
       }
 
-      const { data: submission, error: submissionError } =
-        await supabase
-          .from("kyc_submissions")
-          .select("id, status")
-          .eq("id", submissionId)
-          .eq("user_id", user.id)
-          .maybeSingle();
+      const { data: submission, error: submissionError } = await supabase
+        .from("kyc_submissions")
+        .select("id, status")
+        .eq("id", submissionId)
+        .eq("user_id", user.id)
+        .maybeSingle();
 
       if (submissionError || !submission) {
         throw new Error(
@@ -108,11 +151,12 @@ export default function KYCDocumentUpload({
       }
 
       const safeName = `${crypto.randomUUID()}.${extension}`;
-      const storagePath = `${user.id}/${submission.id}/${safeName}`;
+
+      uploadedStoragePath = `${user.id}/${submission.id}/${safeName}`;
 
       const { error: storageError } = await supabase.storage
         .from(BUCKET)
-        .upload(storagePath, file, {
+        .upload(uploadedStoragePath, file, {
           contentType: file.type,
           upsert: false,
         });
@@ -121,29 +165,33 @@ export default function KYCDocumentUpload({
         throw new Error(`Storage upload failed: ${storageError.message}`);
       }
 
-      const { error: metadataError } = await supabase
-        .from("kyc_documents")
-        .insert({
-          kyc_submission_id: submission.id,
-          document_type: requirement.document_type,
-          original_filename: file.name,
-          storage_path: storagePath,
-          mime_type: file.type,
-          file_size_bytes: file.size,
-          status: "pending",
-        });
-
-      if (metadataError) {
-        const { error: cleanupError } = await supabase.storage
-          .from(BUCKET)
-          .remove([storagePath]);
-
-        if (cleanupError) {
-          console.error("Storage cleanup failed:", cleanupError.message);
+      const { data, error: replacementError } = await supabase.rpc(
+        "replace_kyc_document",
+        {
+          p_submission_id: submission.id,
+          p_document_type: requirement.document_type,
+          p_original_filename: file.name,
+          p_storage_path: uploadedStoragePath,
+          p_mime_type: file.type,
+          p_file_size_bytes: file.size,
         }
+      );
 
+      if (replacementError) {
         throw new Error(
-          `Document record could not be saved: ${metadataError.message}`
+          `Document replacement failed: ${replacementError.message}`
+        );
+      }
+
+      const result = data as {
+        success?: boolean;
+        document_id?: string;
+        replaced_count?: number;
+      } | null;
+
+      if (!result?.success || !result.document_id) {
+        throw new Error(
+          "The replacement could not be confirmed by the server."
         );
       }
 
@@ -159,9 +207,25 @@ export default function KYCDocumentUpload({
 
       setMessages((previous) => ({
         ...previous,
-        [requirement.id]: "Document uploaded successfully.",
+        [requirement.id]:
+          result.replaced_count && result.replaced_count > 0
+            ? "Document replaced successfully. Previous versions have been preserved."
+            : "Document uploaded successfully.",
       }));
     } catch (error) {
+      if (uploadedStoragePath) {
+        const { error: cleanupError } = await supabase.storage
+          .from(BUCKET)
+          .remove([uploadedStoragePath]);
+
+        if (cleanupError) {
+          console.error(
+            "Storage cleanup failed:",
+            cleanupError.message
+          );
+        }
+      }
+
       setMessages((previous) => ({
         ...previous,
         [requirement.id]:
@@ -196,6 +260,22 @@ export default function KYCDocumentUpload({
               </span>
             </div>
 
+            {uploaded && (
+              <div className="mt-3 rounded-lg bg-green-50 p-3">
+                <p className="text-sm font-semibold text-green-800">
+                  Current document
+                </p>
+                <p className="mt-1 break-all text-sm text-green-700">
+                  {uploaded.fileName}
+                </p>
+              </div>
+            )}
+
+            <p className="mt-3 text-xs text-slate-500">
+              Uploading a replacement preserves the previous document in
+              your verification history.
+            </p>
+
             <input
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
@@ -205,19 +285,12 @@ export default function KYCDocumentUpload({
                 void handleUpload(requirement, file);
                 event.target.value = "";
               }}
-              className="mt-4 block w-full text-sm text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-teal-50 file:px-4 file:py-2 file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:opacity-50"
+              className="mt-3 block w-full text-sm text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-teal-50 file:px-4 file:py-2 file:font-semibold file:text-teal-800 hover:file:bg-teal-100 disabled:opacity-50"
             />
 
             {uploading === requirement.id && (
               <p className="mt-3 text-sm text-teal-700">
-                Uploading document...
-              </p>
-            )}
-
-            {uploaded && (
-              <p className="mt-3 text-sm text-green-700">
-                <span className="font-semibold">Uploaded:</span>{" "}
-                {uploaded.fileName}
+                Uploading and replacing document...
               </p>
             )}
 
