@@ -309,7 +309,7 @@ export default function LoginPage() {
           </div>
 
           <p className="text-xs text-slate-400">
-            © {new Date().getFullYear()} HomePlace254. All rights reserved.
+            © 2026 HomePlace254. All rights reserved.
           </p>
         </div>
       </footer>
